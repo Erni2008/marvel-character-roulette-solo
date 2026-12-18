@@ -10,7 +10,7 @@ import { asset, identity, monogram } from '../domain/identity';
 import { useGame } from '../app/Store';
 import { sfx } from '../fx/sound';
 import { drawSliceTop, heroBitmapNow, preloadHeroes } from '../graphics/heroBitmaps';
-import { medalBitmap, paintSlice } from '../graphics/wheelFace';
+import { paintLabel, paintSlice, photoBitmap } from '../graphics/wheelFace';
 
 export type Tone = 'red' | 'blue' | 'green' | 'silver' | 'gold';
 const hues: Record<Tone, string> = {
@@ -310,13 +310,6 @@ function WheelImpl({
     R_IN = custom ? 92 : 158,
     dense = custom ? n > 40 : n > 24, // whole roster: every slot is a portrait sliver, names live in the hub readout
     R_SPLIT = dense ? R_IN + 18 : 318; // portrait window outside, name plate inside
-  // portrait medallion: as big as the slice allows near the rim
-  const medC0 = R_IN + (R_OUT - R_IN) * 0.7,
-    medR = Math.max(
-      26,
-      Math.min((R_OUT - R_IN) * 0.24, medC0 * Math.sin(((step / 2) * Math.PI) / 180) - 10),
-    ),
-    medC = Math.min(R_OUT - medR - 18, medC0);
   const wedge = arc(R_IN, R_OUT, -step / 2, step / 2),
     portraitWindow = arc(R_SPLIT, R_OUT - 6, -step / 2, step / 2),
     chord = 2 * R_OUT * Math.sin(((step / 2) * Math.PI) / 180);
@@ -419,41 +412,61 @@ function WheelImpl({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dense, segments]);
-  // custom wheel: the face is a pre-rendered bitmap (material detail), slice by slice as portraits decode
-  const face = useRef<HTMLCanvasElement>(null);
+  // custom wheel: the face is a pre-rendered bitmap (photos fill each slice), painted slice by slice as
+  // photos decode and never again while spinning; the names sit on a second canvas that alone is
+  // repainted when the resting spot (and so which names flip) changes.
+  const face = useRef<HTMLCanvasElement>(null),
+    labels = useRef<HTMLCanvasElement>(null);
   const painted = custom && !dense;
+  const faceSize = (canvas: HTMLCanvasElement) =>
+    Math.round(Math.min(2048, Math.max(700, (canvas.parentElement?.clientWidth || 700) * Math.min(2, window.devicePixelRatio || 1))));
   useEffect(() => {
     if (!painted) return;
     const canvas = face.current;
     if (!canvas) return;
     let alive = true;
-    const css = canvas.parentElement?.clientWidth || 700,
-      S = Math.round(
-        Math.min(2048, Math.max(700, css * Math.min(2, window.devicePixelRatio || 1))),
-      );
+    const S = faceSize(canvas);
     canvas.width = canvas.height = S;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    const geom = { n, rIn: R_IN, rOut: R_OUT, medC, medR };
+    const geom = { n, rIn: R_IN, rOut: R_OUT };
     const slices = segments.map(({ c }) => ({
-      name: c ? characterName(c, settings.language) : '',
+      name: '',
       imagePath: c?.imagePath ?? '',
       src: c?.imagePath ? asset(c.imagePath) : '',
     }));
-    const flipAt = (i: number) => ((((i + 0.5) * step + restRotation) % 360) + 360) % 360 > 180;
-    slices.forEach((sl, i) => paintSlice(ctx, S, geom, i, sl, null, flipAt(i)));
+    slices.forEach((sl, i) => paintSlice(ctx, S, geom, i, sl, null));
     slices.forEach((sl, i) => {
       if (!sl.src) return;
-      void medalBitmap(sl.src, sl.imagePath).then((bmp) => {
+      void photoBitmap(sl.src).then((bmp) => {
         if (!alive || !bmp) return;
-        requestAnimationFrame(() => alive && paintSlice(ctx, S, geom, i, sl, bmp, flipAt(i)));
+        requestAnimationFrame(() => alive && paintSlice(ctx, S, geom, i, sl, bmp));
       });
     });
     return () => {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [painted, segments, settings.language, restRotation]);
+  }, [painted, segments]);
+  useEffect(() => {
+    if (!painted || decorative) return;
+    const canvas = labels.current;
+    if (!canvas) return;
+    const S = faceSize(canvas);
+    if (canvas.width !== S) canvas.width = canvas.height = S;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, S, S);
+    const geom = { n, rIn: R_IN, rOut: R_OUT };
+    segments.forEach(({ c }, i) => {
+      if (!c) return;
+      // read upright where the wheel comes to rest: flip names that land on the left half
+      const flip = ((((i + 0.5) * step + restRotation) % 360) + 360) % 360 > 180;
+      paintLabel(ctx, S, geom, i, characterName(c, settings.language), !!c.imagePath, flip);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [painted, decorative, segments, settings.language, restRotation]);
   return (
     <div
       className={`roulette-wheel ${custom ? 'wheel-custom' : ''} ${decorative ? 'wheel-decorative' : ''} ${won ? 'wheel-won' : ''}`}
@@ -582,6 +595,7 @@ function WheelImpl({
       >
         {dense && <canvas ref={disc} className="wheel-disc" aria-hidden="true" />}
         {painted && <canvas ref={face} className="wheel-disc wheel-face" aria-hidden="true" />}
+        {painted && !decorative && <canvas ref={labels} className="wheel-disc wheel-labels" aria-hidden="true" />}
         <svg viewBox="0 0 1000 1000" aria-hidden="true">
           <defs>
             <clipPath id={`${id}-win`} clipPathUnits="userSpaceOnUse">
@@ -664,21 +678,6 @@ function WheelImpl({
             <clipPath id={`${id}-wedge`} clipPathUnits="userSpaceOnUse">
               <path d={wedge} />
             </clipPath>
-            {/* custom wheel: one round portrait medallion per slice, same spot in every (rotated) slice */}
-            <clipPath id={`${id}-medal`} clipPathUnits="userSpaceOnUse">
-              <circle cx={C} cy={C - medC} r={medR} />
-            </clipPath>
-            <linearGradient id={`${id}-ring`} x1="0" y1="0" x2="1" y2="1">
-              <stop stopColor="#f5f7fb" />
-              <stop offset=".35" stopColor="#8d95a3" />
-              <stop offset=".6" stopColor="#262a33" />
-              <stop offset=".82" stopColor="#d9dee6" />
-              <stop offset="1" stopColor="#5d6470" />
-            </linearGradient>
-            <radialGradient id={`${id}-medbg`} cx="50%" cy="35%" r="70%">
-              <stop stopColor="#3a1520" />
-              <stop offset="1" stopColor="#0b0a10" />
-            </radialGradient>
             <radialGradient id={`${id}-depth`} cx="50%" cy="50%" r="50%">
               <stop offset=".3" stopColor="#000" stopOpacity=".5" />
               <stop offset=".5" stopColor="#000" stopOpacity="0" />

@@ -74,12 +74,18 @@ export function parseBulk(text: string): string[] {
     .filter(Boolean);
 }
 
+/** text → champion, so re-renders (the spin, every list row) don't rerun the fuzzy search */
+const byText = new Map<string, Champion | undefined>();
 /** The MCoC champion an entry shows, if any. */
 export function entryChampion(entry: CustomEntry): Champion | undefined {
   if (entry.champion === null) return undefined;
   if (entry.champion) return championById.get(entry.champion);
+  if (byText.has(entry.text)) return byText.get(entry.text);
   const { champion, suggestions } = championIndex().resolve(entry.text);
-  return champion && suggestions[0]?.score >= 99 ? champion : undefined;
+  const hit = champion && suggestions[0]?.score >= 99 ? champion : undefined;
+  if (byText.size > 500) byText.clear();
+  byText.set(entry.text, hit);
+  return hit;
 }
 
 /** A wheel slot. Uses the MCoC portrait, else the app's own hero art when the text names a known hero. */
