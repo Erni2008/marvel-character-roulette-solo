@@ -24,7 +24,7 @@ export function photoBitmap(src: string): Promise<ImageBitmap | null> {
       try {
         const blob = await fetch(src).then((r) => (r.ok ? r.blob() : Promise.reject()));
         const full = await createImageBitmap(blob);
-        const w = Math.min(full.width, 720);
+        const w = Math.min(full.width, 900);
         if (w === full.width) return full;
         const out = await createImageBitmap(full, { resizeWidth: w, resizeQuality: 'high' });
         full.close();
@@ -36,6 +36,34 @@ export function photoBitmap(src: string): Promise<ImageBitmap | null> {
     photoCache.set(src, hit);
   }
   return hit;
+}
+
+/** a portrait whose lower part and sides fade out to transparent: it melts into any slice colour */
+const softCache = new WeakMap<ImageBitmap, HTMLCanvasElement>();
+function softPortrait(bmp: ImageBitmap): HTMLCanvasElement {
+  let c = softCache.get(bmp);
+  if (c) return c;
+  c = document.createElement('canvas');
+  const W = (c.width = bmp.width),
+    H = (c.height = bmp.height);
+  const g = c.getContext('2d')!;
+  g.drawImage(bmp, 0, 0);
+  g.globalCompositeOperation = 'destination-in';
+  const v = g.createLinearGradient(0, 0, 0, H);
+  v.addColorStop(0, 'rgba(0,0,0,1)');
+  v.addColorStop(0.58, 'rgba(0,0,0,1)');
+  v.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = v;
+  g.fillRect(0, 0, W, H);
+  const h = g.createLinearGradient(0, 0, W, 0);
+  h.addColorStop(0, 'rgba(0,0,0,0)');
+  h.addColorStop(0.1, 'rgba(0,0,0,1)');
+  h.addColorStop(0.9, 'rgba(0,0,0,1)');
+  h.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = h;
+  g.fillRect(0, 0, W, H);
+  softCache.set(bmp, c);
+  return c;
 }
 
 /* ---------------------------------------------------------------- painting */
@@ -87,33 +115,27 @@ export function paintSlice(ctx: CanvasRenderingContext2D, S: number, g: FaceGeom
   // exact bounds of this slice (a 180° slice reaches the centre line at its sides)
   const boxW = 2 * rOut * Math.sin(halfRad) + 4,
     box = { x: C - boxW / 2, y: C - rOut - 2, width: boxW, height: rOut + 2 - rIn * Math.cos(halfRad) + 2 };
-  if (photo && isMcocImage(slice.imagePath)) {
-    // MCoC portraits are square head-and-shoulders shots: as wide as the slice at the rim, from
-    // the rim inward, fading into the slice toward the hub (where the name sits) — never zoomed
-    // in to cover the whole slice, so the whole head stays in view
-    const w = Math.min(box.width, span * 1.15),
-      top = C - rOut - 4;
-    ctx.drawImage(photo, C - w / 2, top, w, w);
-    const end = ctx.createLinearGradient(0, top + w * 0.55, 0, top + w);
-    end.addColorStop(0, 'rgba(0,0,0,0)');
-    end.addColorStop(1, deep);
-    ctx.fillStyle = end;
-    ctx.fillRect(C - w / 2, top + w * 0.55, w, w * 0.45 + 1);
-    if (w < box.width) {
-      for (const [x0, x1] of [[C - w / 2, C - w / 2 + w * 0.18], [C + w / 2, C + w / 2 - w * 0.18]]) {
-        const edge = ctx.createLinearGradient(x0, 0, x1, 0);
-        edge.addColorStop(0, deep);
-        edge.addColorStop(1, 'rgba(0,0,0,0)');
-        ctx.fillStyle = edge;
-        ctx.fillRect(Math.min(x0, x1), top, w * 0.18, w);
-      }
-    }
+  // one framing for every hero: a head-and-shoulders portrait near the rim, at least ~60% of the
+  // slice's depth (a narrow slice crops its sides). MCoC portraits are 256 px: never blown up past
+  // ~2x on screen, so faces stay crisp.
+  const px = S / 1000,
+    mcoc = isMcocImage(slice.imagePath),
+    w = Math.min(Math.max(box.width, span * 0.62), span * 1.1, mcoc ? 540 / px : Infinity),
+    top = C - rOut + 6;
+  if (photo && mcoc) {
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(softPortrait(photo), C - w / 2, top, w, w);
+    // the rim side of the portrait: soft, so the head never looks sliced off by the bezel
+    const cap = ctx.createLinearGradient(0, C - rOut, 0, top + w * 0.08);
+    cap.addColorStop(0, deep);
+    cap.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = cap;
+    ctx.fillRect(box.x, C - rOut - 2, box.width, top + w * 0.08 - (C - rOut) + 2);
   } else if (photo) {
-    // full-body art: head-and-shoulders, the face on the slice axis in the outer part
-    const faceR = rIn + span * (n <= 2 ? 0.58 : n <= 4 ? 0.66 : 0.72),
-      faceW = Math.min(2 * faceR * Math.sin(halfRad) * 0.34, span * 0.17),
-      p = placeOnFace(slice.imagePath, box, { x: C, y: C - faceR }, faceW);
+    // HD full-body art: framed like a portrait — the face where a portrait has it, same size
+    const p = placeOnFace(slice.imagePath, box, { x: C, y: top + w * 0.4 }, w * 0.34);
     ctx.save();
+    ctx.imageSmoothingQuality = 'high';
     if (p.flip) {
       ctx.translate(p.x + p.width / 2, p.y + p.height / 2);
       ctx.rotate(Math.PI);
@@ -125,10 +147,10 @@ export function paintSlice(ctx: CanvasRenderingContext2D, S: number, g: FaceGeom
   if (photo) {
     // frame every photo: darker toward the slice edges and toward the hub (the name reads there)
     const side = ctx.createLinearGradient(box.x, 0, box.x + box.width, 0);
-    side.addColorStop(0, 'rgba(5,2,10,0.7)');
-    side.addColorStop(0.22, 'rgba(5,2,10,0)');
-    side.addColorStop(0.78, 'rgba(5,2,10,0)');
-    side.addColorStop(1, 'rgba(5,2,10,0.7)');
+    side.addColorStop(0, 'rgba(5,2,10,0.55)');
+    side.addColorStop(0.16, 'rgba(5,2,10,0)');
+    side.addColorStop(0.84, 'rgba(5,2,10,0)');
+    side.addColorStop(1, 'rgba(5,2,10,0.55)');
     ctx.fillStyle = side;
     ctx.fillRect(box.x, box.y, box.width, box.height);
     const fade = ctx.createLinearGradient(0, C - rIn, 0, C - rOut);
@@ -138,11 +160,6 @@ export function paintSlice(ctx: CanvasRenderingContext2D, S: number, g: FaceGeom
     fade.addColorStop(1, 'rgba(5,2,10,0)');
     ctx.fillStyle = fade;
     ctx.fillRect(box.x, box.y, box.width, box.height);
-    // a touch of the slice colour over the photo keeps the red / black rhythm of the wheel
-    ctx.globalAlpha = i % 2 ? 0.1 : 0.16;
-    ctx.fillStyle = i % 2 ? '#000' : '#c8162a';
-    ctx.fillRect(box.x, box.y, box.width, box.height);
-    ctx.globalAlpha = 1;
   } else {
     // no photo: comic halftone dots fading in toward the rim
     ctx.fillStyle = i % 2 ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.28)';
@@ -158,7 +175,8 @@ export function paintSlice(ctx: CanvasRenderingContext2D, S: number, g: FaceGeom
       }
     }
   }
-  // candy gloss on the left half of the slice, like a lacquered panel
+  // candy gloss on the left half of the slice, like a lacquered panel (barely there over a face)
+  ctx.globalAlpha = photo ? 0.4 : 1;
   const gloss = ctx.createLinearGradient(C - Math.sin(halfRad) * rOut, 0, C + Math.sin(halfRad) * rOut, 0);
   gloss.addColorStop(0, 'rgba(255,255,255,0.0)');
   gloss.addColorStop(0.18, 'rgba(255,255,255,0.08)');
@@ -166,6 +184,7 @@ export function paintSlice(ctx: CanvasRenderingContext2D, S: number, g: FaceGeom
   gloss.addColorStop(1, 'rgba(0,0,0,0.25)');
   ctx.fillStyle = gloss;
   ctx.fillRect(C - rOut, C - rOut, rOut * 2, rOut);
+  ctx.globalAlpha = 1;
   // inner bevel: bright leading edge, shadow along the wedge
   wedgePath(ctx, rIn, rOut, half);
   ctx.lineWidth = 12;
@@ -194,7 +213,7 @@ export function paintLabel(ctx: CanvasRenderingContext2D, S: number, g: FaceGeom
     half = Math.min(Math.PI / 2, Math.PI / n),
     span = rOut - rIn,
     r1 = rIn + 18,
-    room = Math.max(40, (photo ? rIn + span * 0.5 : rOut - 26) - r1),
+    room = Math.max(40, (photo ? rIn + span * 0.44 : rOut - 26) - r1),
     mid = r1 + room / 2,
     label = name.toUpperCase();
   if (!label) return;

@@ -101,6 +101,18 @@ export function entryToCharacter(entry: CustomEntry, index: Map<string, Characte
   };
 }
 
+/**
+ * A slot as the wheel paints it: the app's own HD art (1300 px, face measured) whenever the entry
+ * is a hero the app knows — the champion's exact name, so a variant suit never gets the classic
+ * art — else the same picture as the list (MCoC portrait).
+ */
+export function entryWheelSlot(entry: CustomEntry, index: Map<string, Character>): Character {
+  const slot = entryToCharacter(entry, index),
+    champ = entryChampion(entry),
+    hero = champ ? matchCharacter(champ.name, index) : undefined;
+  return hero?.imagePath ? { ...slot, imagePath: hero.imagePath } : slot;
+}
+
 /** Large art for the winner card. */
 export function entryWinnerImage(entry: CustomEntry, index: Map<string, Character>): { src: string; mcoc: boolean; fallback?: string } | undefined {
   const champ = entryChampion(entry);

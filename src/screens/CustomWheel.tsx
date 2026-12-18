@@ -12,6 +12,7 @@ import {
   cleanEntryText,
   entryChampion,
   entryToCharacter,
+  entryWheelSlot,
   entryWinnerImage,
   loadCustomWheel,
   matchCharacter,
@@ -91,6 +92,8 @@ export default function CustomWheel() {
     return buildNameIndex(all);
   }, [characters]);
   const slots = useMemo(() => state.entries.map((e) => entryToCharacter(e, nameIndex)), [state.entries, nameIndex]);
+  // the wheel paints sharper art than the list thumbnails where the app has it
+  const wheelSlots = useMemo(() => state.entries.map((e) => entryWheelSlot(e, nameIndex)), [state.entries, nameIndex]);
   useEffect(() => {
     preloadHeroes(slots.filter((s) => s.imagePath).map((s) => asset(s.imagePath)));
   }, [slots]);
@@ -653,7 +656,7 @@ export default function CustomWheel() {
           <div className="cw-wheel-wrap" ref={wheelWrap} style={{ '--win': glow } as CSSProperties}>
             <div className="cw-glow" aria-hidden="true" />
             <div className="cw-floor" aria-hidden="true" />
-            <RouletteWheel variant="custom" rotation={rotation} entries={slots.length ? slots : undefined} count={16} restRotation={rest} selectedIndex={winnerIndex} decorative={!slots.length} />
+            <RouletteWheel variant="custom" rotation={rotation} entries={wheelSlots.length ? wheelSlots : undefined} count={16} restRotation={rest} selectedIndex={winnerIndex} decorative={!slots.length} />
             <div className={`cw-win-ring ${result ? 'on' : ''}`} aria-hidden="true" />
           </div>
           <MetallicButton className="play-button cw-spin" onClick={spin} disabled={!canSpin}>
