@@ -31,6 +31,7 @@ import type {
   Statistics,
 } from '../domain/game';
 import { defaults, loadSettings, SETTINGS_KEY, validateSettings } from '../domain/settings';
+import { SOLO } from './solo';
 import { hostEnabled, isViewer, publishState, startHost, startViewer, viewerLowQuality } from './obs';
 import { syncChat } from './chat';
 import { secretHeroes, syncSecret } from './secret';
@@ -299,7 +300,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [hideOpen] = useShared<string[]>('hide.open', []),
     [hideNext] = useShared('hide.next', false);
   const shownSession = useMemo(() => {
-    if (!isViewer) return session;
+    if (!isViewer && !SOLO) return session;
     hideHeroes(secretHeroes(session, chatOn));
     // a new object: screens re-render and pick up the mask change
     return session ? { ...session } : session;
@@ -519,7 +520,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       settings,
       update,
       importSettings,
-      session,
+      // one-screen edition: this screen is the stream, so secret heroes are masked here too
+      session: SOLO ? shownSession : session,
       statistics,
       characters: pool,
       catalogReady,

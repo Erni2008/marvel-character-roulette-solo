@@ -9,6 +9,7 @@ import type { CrystalSoundId } from '../fx/sound';
 import { useGame } from '../app/Store';
 import { CinematicPanel, MetallicButton } from '../components/Cinematic';
 import ObsPanel from '../components/ObsPanel';
+import { SOLO } from '../app/solo';
 import ChatPanel from '../components/ChatPanel';
 import type { Settings as SettingsType } from '../domain/settings';
 export default function Settings() {
@@ -145,6 +146,7 @@ export default function Settings() {
             {t('FULLSCREEN', 'ПОЛНЫЙ ЭКРАН')}
           </MetallicButton>
         </CinematicPanel>
+        {!SOLO && (
         <CinematicPanel>
           <h2 className="metallic-title">{t('OBS STREAM', 'ТРАНСЛЯЦИЯ В OBS')}</h2>
           <p>
@@ -155,6 +157,7 @@ export default function Settings() {
           </p>
           <ObsPanel t={t} />
         </CinematicPanel>
+        )}
         <CinematicPanel>
           <h2 className="metallic-title">{t('CHAT GUESSES', 'ИГРА С ЧАТОМ')}</h2>
           <p>

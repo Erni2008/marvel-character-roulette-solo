@@ -7,6 +7,7 @@
  */
 import type { DataConnection, Peer } from 'peerjs';
 import { joinRelay, type Relay } from './relay';
+import { SOLO } from './solo';
 import type { GameSession, Screen, Statistics } from '../domain/game';
 import type { Settings } from '../domain/settings';
 import type { Modal } from './Store';
@@ -172,6 +173,7 @@ export function obsLink(room = hostRoom()) {
   return `${location.origin}${location.pathname}?obs=${room}`;
 }
 export function hostEnabled() {
+  if (SOLO) return false;
   try {
     return localStorage.getItem(ON_KEY) === '1';
   } catch {
@@ -220,7 +222,7 @@ export function publishState(s: Snapshot) {
   send({ t: 'state', s, now: Date.now() });
 }
 export async function startHost() {
-  if (isViewer) return;
+  if (isViewer || SOLO) return;
   try {
     localStorage.setItem(ON_KEY, '1');
   } catch {

@@ -6,6 +6,7 @@ import { armNext, hideNow, isSecret, showToViewers } from '../app/secret';
 import { chatConfig, setChatConfig } from '../app/chat';
 import type { GameSession } from '../domain/game';
 import { sfx } from '../fx/sound';
+import { SOLO } from '../app/solo';
 
 /**
  * Tablet only, OBS mode on: what the stream sees of the hero.
@@ -37,7 +38,7 @@ export default function SecretControls({
   useShared<string[]>('hide.ids', []);
   useShared<string[]>('hide.open', []);
   useSyncExternalStore(subscribeStatus, getLinkStatus);
-  if (isViewer || !hostEnabled()) return null;
+  if (isViewer || (!hostEnabled() && !SOLO)) return null;
   const hero = compact ? null : (session?.character ?? null),
     secret = !!hero && isSecret(hero, session, chatOn);
   if (!arm && !hero) return null;
@@ -68,11 +69,11 @@ export default function SecretControls({
           type="button"
           className={`secret-vis ${secret ? 'is-hidden' : 'is-shown'}`}
           aria-pressed={!secret}
-          title={secret ? t('Viewers do not see this hero', 'Зрители не видят этого героя') : t('Viewers see this hero', 'Зрители видят этого героя')}
+          title={SOLO ? (secret ? t('The hero is hidden', 'Герой скрыт') : t('The hero is shown', 'Герой открыт')) : secret ? t('Viewers do not see this hero', 'Зрители не видят этого героя') : t('Viewers see this hero', 'Зрители видят этого героя')}
           onClick={toggleVisibility}
         >
           <span className="sv-state">
-            {secret ? <EyeOff size={13} /> : <Eye size={13} />} {secret ? t('viewers: hidden', 'зрители: скрыт') : t('viewers: shown', 'зрители: виден')}
+            {secret ? <EyeOff size={13} /> : <Eye size={13} />} {SOLO ? (secret ? t('hero: hidden', 'герой: скрыт') : t('hero: shown', 'герой: открыт')) : secret ? t('viewers: hidden', 'зрители: скрыт') : t('viewers: shown', 'зрители: виден')}
           </span>
           <span className="sv-action">{secret ? t('SHOW', 'ПОКАЗАТЬ') : t('HIDE', 'СКРЫТЬ')}</span>
         </button>

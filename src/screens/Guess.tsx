@@ -13,6 +13,7 @@ import { identity } from '../domain/identity';
 import { sfx } from '../fx/sound';
 import { useShared } from '../app/useShared';
 import { hostNow, isViewer } from '../app/obs';
+import { SOLO } from '../app/solo';
 import ChatHud from '../components/ChatHud';
 import SecretControls from '../components/SecretControls';
 import ChatChip from '../components/ChatChip';
@@ -161,7 +162,7 @@ export default function Guess() {
   }, [masked, unveil]);
   return (
     <section
-      className={`guess-screen reference-screen ${isSettled ? `outcome-${s.outcome}` : ''} ${isViewer && chatOn ? 'with-chat' : ''}`}
+      className={`guess-screen reference-screen ${isSettled ? `outcome-${s.outcome}` : ''} ${(isViewer || SOLO) && chatOn ? 'with-chat' : ''}`}
       style={{ '--a': id.a, '--b': id.b, '--glow': id.glow } as CSSProperties}
       aria-labelledby="selected-name"
     >
@@ -186,7 +187,7 @@ export default function Guess() {
           <span className="sc-miss"><X size={15} /> {s.records.filter((r) => r.outcome !== 'correct').length}</span>
           <span className="sc-deck">{t('LEFT IN DECK', 'ОСТАЛОСЬ')} {deckRemaining(game.characters, s.used ?? [])}</span>
         </div>
-        {!isViewer && <ChatChip roundKey={key} settled={isSettled} hero={s.character} t={t} />}
+        {!isViewer && !SOLO && <ChatChip roundKey={key} settled={isSettled} hero={s.character} t={t} />}
         {!settings.stream && (
           <button className="guess-settings" aria-label={t('Game settings', 'Настройки игры')} onClick={openSettings}>
             <Settings2 size={18} />
@@ -228,7 +229,7 @@ export default function Guess() {
             <Burst color="#c9a8ff" count={40} />
           </>
         )}
-        {isViewer && masked && (
+        {(isViewer || SOLO) && masked && (
           <m.span className="secret-pill" initial={motion ? { opacity: 0, y: -10 } : false} animate={{ opacity: 1, y: 0 }}>
             <i aria-hidden="true">🔒</i> {t('SECRET HERO', 'СЕКРЕТНЫЙ ГЕРОЙ')}
           </m.span>
@@ -246,7 +247,7 @@ export default function Guess() {
         )}
         {isSettled && s.outcome === 'correct' && motion && <Burst color="#2fe38a" count={36} />}
       </div>
-      {isViewer && <ChatHud roundKey={key} settled={isSettled} t={t} motion={motion} />}
+      {(isViewer || SOLO) && <ChatHud roundKey={key} settled={isSettled} t={t} motion={motion} />}
       <m.div className="guess-panel hud-panel" initial={motion ? "hide" : false} animate="show" variants={{ show: { transition: { staggerChildren: 0.07, delayChildren: 0.12 } } }}>
         <i className="hud-corner tl" /><i className="hud-corner tr" /><i className="hud-corner bl" /><i className="hud-corner br" />
         <m.div variants={rise} className="answer-nameplate" aria-label={t('Answer for verification', 'Ответ для проверки')}>
