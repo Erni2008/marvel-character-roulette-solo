@@ -81,8 +81,8 @@ export function entryChampion(entry: CustomEntry): Champion | undefined {
   if (entry.champion === null) return undefined;
   if (entry.champion) return championById.get(entry.champion);
   if (byText.has(entry.text)) return byText.get(entry.text);
-  const { champion, suggestions } = championIndex().resolve(entry.text);
-  const hit = champion && suggestions[0]?.score >= 99 ? champion : undefined;
+  // only an exact, unambiguous name counts here — a dictionary lookup, not the fuzzy search
+  const hit = championIndex().exact(entry.text);
   if (byText.size > 500) byText.clear();
   byText.set(entry.text, hit);
   return hit;

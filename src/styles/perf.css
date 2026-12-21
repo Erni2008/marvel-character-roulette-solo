@@ -17,3 +17,21 @@
 .title-line { animation-name: none !important; filter: none !important; text-shadow: 0 8px 30px rgba(0, 0, 0, .7); }
 .screen-transition { filter: none !important; }
 .tl-hero:not(.tl-c) .tl-body { animation: none !important; } /* only the centre hero breathes */
+/* Winner slice: pulsing `filter` on a slice inside the spinning layer re-rasterised the whole wheel
+ * (photos, names, studs) on every frame for as long as the result was shown. The glow stays, still;
+ * the pulse lives on the ring outside the wheel, which only changes opacity. */
+.seg-win { animation: none !important; }
+/* the painted custom wheel's slice groups are transparent markers: a filter on each only adds layers */
+.roulette-wheel.wheel-custom.wheel-won .seg-group.seg-custom:not(.seg-win) { filter: none !important; }
+/* the spin button's glow pulsed `box-shadow` (a repaint every frame, all the time on that screen) */
+.custom-screen .cw-spin:not(:disabled) { animation: none !important; box-shadow: 0 10px 36px rgba(255, 46, 85, 0.5); }
+/* last seconds of a guess: the full-screen aura pulsed its gradient (full-screen repaint per frame);
+ * now the red gradient stays put and only its opacity pulses */
+.guess-screen.is-urgent .guess-aura {
+  animation: urgent-aura-fade 1s ease-in-out infinite !important;
+  background: radial-gradient(60% 70% at 50% 55%, rgba(255, 30, 60, 0.35), transparent 70%);
+  will-change: opacity;
+}
+@keyframes urgent-aura-fade { 0%, 100% { opacity: 0.45; } 50% { opacity: 0.95; } }
+/* glitch echoes on the winner's name: blend modes force an offscreen pass per frame */
+.custom-screen .cw-result-text::before, .custom-screen .cw-result-text::after { mix-blend-mode: normal !important; }

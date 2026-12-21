@@ -86,3 +86,23 @@ describe('wheel entries', () => {
     expect(s.entries.map((e) => e.champion)).toEqual(['hercules', null, undefined]);
   });
 });
+
+describe('ChampionIndex.exact', () => {
+  it('decides exactly like resolve() with a top score of 99+, for every name, alias and typo', async () => {
+    const { champions, ChampionIndex } = await import('../src/domain/mcoc/champions');
+    const index = new ChampionIndex();
+    const texts = new Set<string>(['', ' ', 'x', 'spidey', 'iron', 'Ironman', 'spider man', 'Доктор Дум', 'thor ragnarok', 'om']);
+    for (const c of champions) {
+      [c.name, c.id, c.nameRu ?? '', ...c.aliases, ...c.abbreviations].forEach((t) => {
+        texts.add(t);
+        texts.add(t.toUpperCase());
+        texts.add(t.slice(0, -1));
+      });
+    }
+    for (const t of texts) {
+      const { champion, suggestions } = index.resolve(t);
+      const old = champion && suggestions[0]?.score >= 99 ? champion : undefined;
+      expect(index.exact(t)?.id, t).toBe(old?.id);
+    }
+  });
+});

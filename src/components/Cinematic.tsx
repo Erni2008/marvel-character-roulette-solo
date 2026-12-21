@@ -435,16 +435,31 @@ function WheelImpl({
       imagePath: c?.imagePath ?? '',
       src: c?.imagePath ? asset(c.imagePath) : '',
     }));
-    slices.forEach((sl, i) => paintSlice(ctx, S, geom, i, sl, null));
+    // colours first (cheap); a slice whose photo is coming skips the halftone it would lose at once
+    slices.forEach((sl, i) => paintSlice(ctx, S, geom, i, sl, null, !!sl.src));
+    // Photos usually arrive together (cached). Painting each in its own requestAnimationFrame still ran
+    // them all in the same frame — a ~200 ms stall with a full wheel on iPad. They go through a queue
+    // instead: a few milliseconds of painting per frame, at least one slice.
+    const queue: (() => void)[] = [];
+    let raf = 0;
+    const pump = () => {
+      raf = 0;
+      const t0 = performance.now();
+      do queue.shift()!();
+      while (queue.length && performance.now() - t0 < 6);
+      if (queue.length) raf = requestAnimationFrame(pump);
+    };
     slices.forEach((sl, i) => {
       if (!sl.src) return;
       void photoBitmap(sl.src).then((bmp) => {
-        if (!alive || !bmp) return;
-        requestAnimationFrame(() => alive && paintSlice(ctx, S, geom, i, sl, bmp));
+        if (!alive) return;
+        queue.push(() => paintSlice(ctx, S, geom, i, sl, bmp));
+        if (!raf) raf = requestAnimationFrame(pump);
       });
     });
     return () => {
       alive = false;
+      cancelAnimationFrame(raf);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [painted, segments]);
@@ -461,9 +476,8 @@ function WheelImpl({
     const geom = { n, rIn: R_IN, rOut: R_OUT };
     segments.forEach(({ c }, i) => {
       if (!c) return;
-      // read upright where the wheel comes to rest: flip names that land on the left half
-      const flip = ((((i + 0.5) * step + restRotation) % 360) + 360) % 360 > 180;
-      paintLabel(ctx, S, geom, i, characterName(c, settings.language), !!c.imagePath, flip);
+      // read upright where the wheel comes to rest
+      paintLabel(ctx, S, geom, i, characterName(c, settings.language), !!c.imagePath, (i + 0.5) * step + restRotation);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [painted, decorative, segments, settings.language, restRotation]);

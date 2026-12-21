@@ -91,11 +91,25 @@ function enterSlice(ctx: CanvasRenderingContext2D, S: number, n: number, i: numb
  * Paint slice `i` of the face (wedge pointing up, then rotated into place): the hero's photo fills
  * the whole slice, framed on the face. Painted once per photo — never while the wheel spins.
  */
-export function paintSlice(ctx: CanvasRenderingContext2D, S: number, g: FaceGeom, i: number, slice: Slice, photo: ImageBitmap | null) {
+export function paintSlice(
+  ctx: CanvasRenderingContext2D,
+  S: number,
+  g: FaceGeom,
+  i: number,
+  slice: Slice,
+  photo: ImageBitmap | null,
+  /** the photo is on its way: paint only the colours now (the halftone would be painted over at once) */
+  pending = false,
+) {
   const { n, rIn, rOut } = g,
     half = Math.PI / n,
     halfRad = Math.min(Math.PI / 2, half),
-    span = rOut - rIn;
+    span = rOut - rIn,
+    // a lone slice is the whole disc: paint (and frame) all of it, not just the upper half
+    fillH = n === 1 ? rOut * 2 : rOut,
+    // 1–4 slices are wide: the name sits across the slice by the hub (see paintLabel), so the hero
+    // gets a bigger portrait whose face sits in the open middle of the slice, clear of the name
+    wide = n <= 4;
   enterSlice(ctx, S, n, i);
   wedgePath(ctx, rIn, rOut, half);
   ctx.clip();
@@ -111,17 +125,19 @@ export function paintSlice(ctx: CanvasRenderingContext2D, S: number, g: FaceGeom
   base.addColorStop(0.93, light);
   base.addColorStop(1, body);
   ctx.fillStyle = base;
-  ctx.fillRect(C - rOut, C - rOut, rOut * 2, rOut);
+  ctx.fillRect(C - rOut, C - rOut, rOut * 2, fillH);
   // exact bounds of this slice (a 180° slice reaches the centre line at its sides)
   const boxW = 2 * rOut * Math.sin(halfRad) + 4,
-    box = { x: C - boxW / 2, y: C - rOut - 2, width: boxW, height: rOut + 2 - rIn * Math.cos(halfRad) + 2 };
+    box = { x: C - boxW / 2, y: C - rOut - 2, width: boxW, height: n === 1 ? fillH + 4 : rOut + 2 - rIn * Math.cos(halfRad) + 2 };
   // one framing for every hero: a head-and-shoulders portrait near the rim, at least ~60% of the
   // slice's depth (a narrow slice crops its sides). MCoC portraits are 256 px: never blown up past
   // ~2x on screen, so faces stay crisp.
   const px = S / 1000,
     mcoc = isMcocImage(slice.imagePath),
-    w = Math.min(Math.max(box.width, span * 0.62), span * 1.1, mcoc ? 540 / px : Infinity),
-    top = C - rOut + 6;
+    w = wide
+      ? Math.min(span * (n <= 2 ? 1.22 : 1.12), mcoc ? 600 / px : Infinity)
+      : Math.min(Math.max(box.width, span * 0.62), span * 1.1, mcoc ? 540 / px : Infinity),
+    top = C - rOut + (wide ? 2 : 6);
   if (photo && mcoc) {
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(softPortrait(photo), C - w / 2, top, w, w);
@@ -155,25 +171,28 @@ export function paintSlice(ctx: CanvasRenderingContext2D, S: number, g: FaceGeom
     ctx.fillRect(box.x, box.y, box.width, box.height);
     const fade = ctx.createLinearGradient(0, C - rIn, 0, C - rOut);
     fade.addColorStop(0, 'rgba(5,2,10,0.92)');
-    fade.addColorStop(0.42, 'rgba(5,2,10,0.5)');
-    fade.addColorStop(0.75, 'rgba(5,2,10,0.04)');
+    fade.addColorStop(wide ? 0.2 : 0.42, wide ? 'rgba(5,2,10,0.55)' : 'rgba(5,2,10,0.5)');
+    fade.addColorStop(wide ? 0.4 : 0.75, 'rgba(5,2,10,0.04)');
     fade.addColorStop(1, 'rgba(5,2,10,0)');
     ctx.fillStyle = fade;
     ctx.fillRect(box.x, box.y, box.width, box.height);
-  } else {
-    // no photo: comic halftone dots fading in toward the rim
+  } else if (!pending) {
+    // no photo: comic halftone dots fading in toward the rim — one path, one fill (thousands of dots)
     ctx.fillStyle = i % 2 ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.28)';
+    ctx.beginPath();
     for (let r = rIn + 40; r < rOut - 6; r += 11) {
       const k = (r - rIn) / span,
         dot = 0.6 + k * 2.4,
         count = Math.floor((2 * r * Math.sin(halfRad)) / 11);
       for (let j = 0; j <= count; j++) {
-        const a = -Math.PI / 2 - half + ((j + ((r / 11) % 2) * 0.5) / Math.max(1, count)) * 2 * half;
-        ctx.beginPath();
-        ctx.arc(C + Math.cos(a) * r, C + Math.sin(a) * r, dot, 0, Math.PI * 2);
-        ctx.fill();
+        const a = -Math.PI / 2 - half + ((j + ((r / 11) % 2) * 0.5) / Math.max(1, count)) * 2 * half,
+          x = C + Math.cos(a) * r,
+          y = C + Math.sin(a) * r;
+        ctx.moveTo(x + dot, y);
+        ctx.arc(x, y, dot, 0, Math.PI * 2);
       }
     }
+    ctx.fill();
   }
   // candy gloss on the left half of the slice, like a lacquered panel (barely there over a face)
   ctx.globalAlpha = photo ? 0.4 : 1;
@@ -183,7 +202,7 @@ export function paintSlice(ctx: CanvasRenderingContext2D, S: number, g: FaceGeom
   gloss.addColorStop(0.42, 'rgba(255,255,255,0.02)');
   gloss.addColorStop(1, 'rgba(0,0,0,0.25)');
   ctx.fillStyle = gloss;
-  ctx.fillRect(C - rOut, C - rOut, rOut * 2, rOut);
+  ctx.fillRect(C - rOut, C - rOut, rOut * 2, fillH);
   ctx.globalAlpha = 1;
   // inner bevel: bright leading edge, shadow along the wedge
   wedgePath(ctx, rIn, rOut, half);
@@ -200,34 +219,51 @@ export function paintSlice(ctx: CanvasRenderingContext2D, S: number, g: FaceGeom
   hubShade.addColorStop(0, 'rgba(0,0,0,0.5)');
   hubShade.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = hubShade;
-  ctx.fillRect(C - rOut, C - rOut, rOut * 2, rOut);
+  ctx.fillRect(C - rOut, C - rOut, rOut * 2, fillH);
   ctx.restore();
 }
 
 /**
- * The name plate of slice `i`, on its own transparent layer: names flip to read upright where the
+ * The name plate of slice `i`, on its own transparent layer: names turn to read upright where the
  * wheel will stop, and only this cheap layer is repainted for that — not the photos.
+ * `screen` is where the slice's centre comes to rest, in degrees clockwise from the pointer.
+ *
+ * Many slices: the name runs along the radius, below the portrait. 1–4 slices: a radial name would
+ * cut across the hero's face, so it lies across the slice instead, on the dark band by the hub.
  */
-export function paintLabel(ctx: CanvasRenderingContext2D, S: number, g: FaceGeom, i: number, name: string, photo: boolean, flip: boolean) {
+export function paintLabel(ctx: CanvasRenderingContext2D, S: number, g: FaceGeom, i: number, name: string, photo: boolean, screen: number) {
   const { n, rIn, rOut } = g,
     half = Math.min(Math.PI / 2, Math.PI / n),
     span = rOut - rIn,
-    r1 = rIn + 18,
-    room = Math.max(40, (photo ? rIn + span * 0.44 : rOut - 26) - r1),
-    mid = r1 + room / 2,
     label = name.toUpperCase();
   if (!label) return;
-  enterSlice(ctx, S, n, i);
   // condensed, upright, heavy — the Marvel title-card look
   const font = (px: number) => `900 ${px}px Cond, 'Roboto Condensed', 'Arial Narrow', sans-serif`;
-  let size = Math.min(n <= 6 ? 34 : n <= 12 ? 28 : 24, 2 * mid * Math.sin(half) * 0.5);
+  const at = ((screen % 360) + 360) % 360;
+  let size: number, room: number, angle: number, y: number;
+  if (n <= 4) {
+    // across the slice, just outside the hub: under the chin, never over the face
+    const r = photo ? rIn + 54 : rIn + span * 0.42;
+    room = n <= 2 ? 300 : Math.min(300, 2 * (r - 22) * Math.sin(half) * 0.92);
+    size = n <= 2 ? 40 : 36;
+    y = r;
+    // upside down when the slice rests on the lower half of the wheel
+    angle = at > 90 && at < 270 ? Math.PI : 0;
+  } else {
+    const r1 = rIn + 18;
+    room = Math.max(40, (photo ? rIn + span * 0.44 : rOut - 26) - r1);
+    y = r1 + room / 2;
+    size = Math.min(n <= 6 ? 34 : n <= 12 ? 28 : 24, 2 * y * Math.sin(half) * 0.5);
+    angle = at > 180 ? Math.PI / 2 : -Math.PI / 2;
+  }
+  enterSlice(ctx, S, n, i);
   ctx.font = font(size);
   while (ctx.measureText(label).width + size * 0.7 > room && size > 10) {
     size -= 1;
     ctx.font = font(size);
   }
-  ctx.translate(C, C - mid);
-  ctx.rotate(flip ? Math.PI / 2 : -Math.PI / 2);
+  ctx.translate(C, C - y);
+  ctx.rotate(angle);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const tw = Math.min(room - size * 0.7, ctx.measureText(label).width),

@@ -174,8 +174,24 @@ function scoreKey(q: string, qWords: string[], k: Key): number {
 
 export class ChampionIndex {
   private keys: Key[];
+  /** normalized name / alias / abbreviation → every champion it names */
+  private exactKeys = new Map<string, Set<Champion>>();
   constructor(list: readonly Champion[] = champions) {
     this.keys = buildKeys(list);
+    for (const k of this.keys) {
+      let set = this.exactKeys.get(k.key);
+      if (!set) this.exactKeys.set(k.key, (set = new Set()));
+      set.add(k.champ);
+    }
+  }
+
+  /**
+   * The champion the text names exactly (name, alias or abbreviation) when it names only one —
+   * what `resolve` decides with a top score of 99+, without scanning every key. O(1).
+   */
+  exact(text: string): Champion | undefined {
+    const set = this.exactKeys.get(normalize(text));
+    return set && set.size === 1 ? set.values().next().value : undefined;
   }
 
   search(text: string, limit = 8): Match[] {
