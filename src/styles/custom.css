@@ -461,3 +461,69 @@
   .cw-item .cw-icon.cw-img { width: 0; padding: 0; margin-left: -8px; overflow: hidden; transition: width 0.15s, opacity 0.15s; }
   .cw-item:hover .cw-icon.cw-img, .cw-item.is-picking .cw-icon.cw-img, .cw-item .cw-icon.cw-img:focus-visible { width: 26px; margin-left: 0; }
 }
+
+/* ---------------------------------------------------------------- several wheels */
+.cw-tabs { width: 100%; display: flex; gap: 10px; padding: 2px; overflow-x: auto; scrollbar-width: none; }
+.cw-tabs::-webkit-scrollbar { display: none; }
+.cw-tab, .cw-tab-add {
+  flex: 0 0 auto; display: flex; align-items: center; min-height: 52px; border-radius: 12px; color: #fff;
+  border: 1px solid var(--pro-line-2); background: rgba(14, 9, 18, 0.8); transition: border-color 0.2s, background 0.2s;
+}
+.cw-tab.is-active { border-color: var(--neon); background: linear-gradient(180deg, rgba(255, 46, 85, 0.3), rgba(255, 46, 85, 0.1)); box-shadow: inset 0 0 0 1px var(--neon); }
+.cw-tab-main { display: flex; align-items: center; gap: 10px; min-height: 50px; padding: 0 14px 0 10px; border: 0; background: none; color: inherit; text-align: left; cursor: pointer; }
+.cw-tab-main:disabled { opacity: 0.45; cursor: default; }
+.cw-tab-main > b {
+  display: grid; place-items: center; width: 28px; height: 28px; border-radius: 7px; background: rgba(255, 255, 255, 0.1);
+  font: 900 15px var(--display); font-style: italic;
+}
+.cw-tab.is-active .cw-tab-main > b { background: var(--neon); }
+.cw-tab-main > span { display: grid; gap: 1px; max-width: 190px; }
+.cw-tab-main strong, .cw-tab-main small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cw-tab-main strong { font: 800 calc(14px * var(--ui-text-scale)) var(--body); }
+.cw-tab-main small { font: 600 calc(12px * var(--ui-text-scale)) var(--body); color: var(--pro-text-2); }
+.cw-tab-x { display: grid; place-items: center; width: 40px; min-height: 50px; margin-left: -8px; border: 0; background: none; color: var(--pro-text-2); cursor: pointer; }
+.cw-tab-x:hover:not(:disabled) { color: #ff6b80; }
+.cw-tab-x:disabled { opacity: 0.3; cursor: default; }
+.cw-tab-add { gap: 8px; padding: 0 16px; border-style: dashed; cursor: pointer; font: 700 calc(14px * var(--ui-text-scale)) var(--body); }
+.cw-tab-add:hover:not(:disabled) { border-color: var(--neon); }
+.cw-tab-add:disabled { opacity: 0.4; cursor: default; }
+.cw-tab-main:focus-visible, .cw-tab-x:focus-visible, .cw-tab-add:focus-visible, .cw-random:focus-visible, .cw-targets > button:focus-visible { outline: 2px solid #fff; outline-offset: -3px; }
+
+.cw-random {
+  display: flex; align-items: center; justify-content: center; gap: 10px; flex: none; min-height: 46px; padding: 0 14px; border-radius: 10px; cursor: pointer;
+  border: 1px solid rgba(243, 197, 107, 0.55); background: rgba(243, 197, 107, 0.1); color: #ffe0a3;
+  font: 800 calc(15px * var(--ui-text-scale)) var(--body); transition: background 0.15s, scale 0.15s;
+}
+.cw-randoms { display: grid; grid-template-columns: minmax(0, 1fr) 64px; gap: 8px; flex: none; }
+.cw-random:hover:not(:disabled) { background: rgba(243, 197, 107, 0.2); }
+.cw-random:active:not(:disabled) { scale: 0.98; }
+.cw-random:disabled { opacity: 0.35; cursor: default; }
+
+.cw-targets { display: flex; align-items: center; gap: 6px; flex: none; overflow-x: auto; scrollbar-width: thin; }
+.cw-targets > span { color: var(--pro-text-2); font: 600 calc(13px * var(--ui-text-scale)) var(--body); margin-right: 2px; }
+.cw-targets > * { flex: none; }
+.cw-targets > button {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 36px; max-width: 170px; padding: 0 11px; border-radius: 9px; cursor: pointer;
+  border: 1px solid var(--pro-line-2); background: transparent; color: var(--pro-text-2); font: 700 calc(13px * var(--ui-text-scale)) var(--body);
+}
+.cw-targets > button svg { flex: none; opacity: 0.15; }
+.cw-targets > button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cw-targets > button.is-on { border-color: var(--neon); background: rgba(255, 46, 85, 0.16); color: #fff; }
+.cw-targets > button.is-on svg { opacity: 1; }
+.cw-targets > button:disabled { cursor: default; }
+.cw-next { border-color: var(--neon); background: rgba(255, 46, 85, 0.18); }
+.cw-next span { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the tabs sit above the wheel: it gives up their height, so the spin button stays on an iPad screen */
+.cw-stage { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.cw-tabs > :first-child { margin-left: auto; }
+.cw-tabs > :last-child { margin-right: auto; }
+@media (min-width: 981px) {
+  .cw-wheel-wrap { width: min(calc(100svh - 378px), 660px, 100%); }
+  .cw-editor { max-height: max(calc(100svh - 190px), 652px); }
+}
+/* the turned wheel's square corners reach over the tabs: it is only a picture, taps go through it */
+.cw-wheel-wrap, .cw-wheel-wrap * { pointer-events: none; }
+.cw-tabs { position: relative; z-index: 3; }
+/* the undo notice lies over the end of the list, so it is always on the panel and moves nothing */
+.cw-tools { position: relative; flex: none; }
+.cw-toast { position: absolute; z-index: 4; left: 0; right: 0; bottom: calc(100% + 6px); background: #2a1a2b; }

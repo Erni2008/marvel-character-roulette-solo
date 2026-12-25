@@ -816,7 +816,9 @@ function WheelImpl({
                 </g>
               );
             })}
+            {/* one entry is the whole disc: nothing to divide */}
             {!dense &&
+              !(custom && n === 1) &&
               Array.from({ length: n }, (_, i) => {
                 const [x1, y1] = polar(R_OUT, i * step),
                   [x2, y2] = polar(R_IN, i * step);

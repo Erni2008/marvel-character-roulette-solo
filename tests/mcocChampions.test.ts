@@ -66,11 +66,10 @@ describe('champion recognition', () => {
 });
 
 describe('wheel entries', () => {
-  const index = new Map();
   it('uses the portrait for a champion, none for text or a removed image', () => {
-    expect(entryToCharacter({ id: '1', text: 'Hercules', champion: 'hercules' }, index).imagePath).toMatch(/hercules/);
-    expect(entryToCharacter({ id: '2', text: 'Hercules', champion: null }, index).imagePath).toBe('');
-    expect(entryToCharacter({ id: '3', text: 'Pizza' }, index).imagePath).toBe('');
+    expect(entryToCharacter({ id: '1', text: 'Hercules', champion: 'hercules' }).imagePath).toMatch(/hercules/);
+    expect(entryToCharacter({ id: '2', text: 'Hercules', champion: null }).imagePath).toBe('');
+    expect(entryToCharacter({ id: '3', text: 'Pizza' }).imagePath).toBe('');
   });
   it('persists the champion choice and drops unknown ids', () => {
     const raw = JSON.stringify({

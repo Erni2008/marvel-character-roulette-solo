@@ -1,40 +1,49 @@
 import { useShared } from '../app/useShared';
 import { isViewer, setUi } from '../app/obs';
-import { ArrowLeft, Check, ImageOff, ImagePlus, ListX, Pencil, Plus, RotateCw, Shuffle, Sparkles, Trash2, Undo2, X, Search } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, ClipboardPaste, Copy, Dices, ImageOff, ImagePlus, ListX, Pencil, Plus, RotateCw, Shuffle, Sparkles, Trash2, Undo2, X, Search } from 'lucide-react';
 import '../styles/champField.css';
 import { AnimatePresence, motion as m, useMotionValue } from 'motion/react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ClipboardEvent, CSSProperties, FormEvent, KeyboardEvent } from 'react';
 import { useGame } from '../app/Store';
 import { Burst, MetallicButton, RouletteWheel } from '../components/Cinematic';
 import {
-  buildNameIndex,
+  addToWheels,
   cleanEntryText,
   entryChampion,
   entryToCharacter,
-  entryWheelSlot,
   entryWinnerImage,
-  loadCustomWheel,
-  matchCharacter,
+  loadCopiedEntries,
+  loadCustomWheels,
+  loadWheelResults,
   MAX_ENTRIES,
   MAX_ENTRY_LENGTH,
+  MAX_WHEELS,
   MIN_SPIN_ENTRIES,
   newEntryId,
+  newWheel,
   parseBulk,
-  saveCustomWheel,
+  pasteEntries,
+  randomChampion,
+  saveCopiedEntries,
+  saveCustomWheels,
+  saveWheelResults,
+  targetWheels,
 } from '../domain/customWheel';
-import type { CustomEntry, CustomWheelState } from '../domain/customWheel';
-import { builtInCharacters, wheelIndexAtPointer, wheelStopAngle } from '../domain/game';
-import { faceCropStyle } from '../domain/faceFocus';
+import type { CustomEntry, CustomWheels, CustomWheelState, CustomWheelTab, WheelResult } from '../domain/customWheel';
+import { wheelIndexAtPointer, wheelStopAngle } from '../domain/game';
 import { asset, identity, monogram } from '../domain/identity';
 import { sfx } from '../fx/sound';
 import { preloadHeroes } from '../graphics/heroBitmaps';
+import { FEW } from '../graphics/wheelFace';
 import { wheelSpin } from '../hooks/useSelectionSequence';
 import { championLabel, ChampionThumb, searchChampions, SuggestionList, useChampionSearch } from '../components/ChampionSuggest';
 import { championIndex, MCOC_SOURCE } from '../domain/mcoc/champions';
 import type { Champion } from '../domain/mcoc/champions';
 
 const SPIN_MS = 8200;
+/** "×5": fills a new wheel in a couple of taps */
+const RANDOM_BATCH = 5;
 const storage = typeof window !== 'undefined' ? window.localStorage : undefined;
 
 function fairIndex(n: number): number {
@@ -43,10 +52,18 @@ function fairIndex(n: number): number {
   return buf[0] % n;
 }
 
+/** With a few big heroes the wheel waits with the first one upright under the pointer, not on its side. */
+const homeAngle = (n: number) => (n >= 1 && n <= FEW ? 360 - 180 / n : 0);
+
+/** What the wheel tabs show; also what the OBS mirror gets for the wheels that are not on screen. */
+type TabInfo = { id: string; title: string; count: number; winner?: string };
+/** One undo step: the lists as they were, or a deleted wheel and its place. */
+type HistoryStep = { label: string; lists?: Record<string, CustomEntry[]>; wheel?: { tab: CustomWheelTab; at: number } };
+
 /** "Своя рулетка": the streamer types any list and spins it on the same wheel as the game. */
 export default function CustomWheel() {
-  const { t, navigate, motion, settings, characters } = useGame();
-  const [state, setState] = useState<CustomWheelState>(() => loadCustomWheel(storage, settings.language));
+  const { t, navigate, motion, settings } = useGame();
+  const [all, setAll] = useState<CustomWheels>(() => loadCustomWheels(storage, settings.language));
   const [draft, setDraft] = useState('');
   // champion autocomplete for the add field
   const [suggestOpen, setSuggestOpen] = useState(false);
@@ -62,8 +79,9 @@ export default function CustomWheel() {
   const [editText, setEditText] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
   // Undo: every destructive change (delete, clear, shuffle, winner removal) is reversible.
-  const [history, setHistory] = useState<{ entries: CustomEntry[]; label: string }[]>([]);
-  const [toast, setToast] = useState<{ label: string; key: number } | null>(null);
+  const [history, setHistory] = useState<HistoryStep[]>([]);
+  const [toast, setToast] = useState<{ label: string; key: number; undoable: boolean } | null>(null);
+  const [copied, setCopied] = useState<CustomEntry[]>(() => loadCopiedEntries(storage));
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [spinning, setSpinning] = useState(false);
   const [winnerIndex, setWinnerIndex] = useState(-1);
@@ -72,49 +90,171 @@ export default function CustomWheel() {
   const rotation = useMotionValue(0);
   const input = useRef<HTMLInputElement>(null);
   const wheelWrap = useRef<HTMLDivElement>(null);
+  const tabStrip = useRef<HTMLElement>(null);
   const frame = useRef(0);
 
-  // OBS mirror: the tablet sends its list; the mirror shows it and never saves it
-  const [mirrorState] = useShared<CustomWheelState | null>('cw.state', null);
+  // the last winner of every wheel: shown on its tab, and taken off by "remove the winner"
+  const [saved] = useState(() => (isViewer ? {} : loadWheelResults(storage, all.wheels)));
+  const [winners, setWinners] = useState<Record<string, CustomEntry>>(() =>
+    Object.fromEntries(Object.entries(saved).map(([id, r]) => [id, r.winner])),
+  );
+  // where every wheel stopped, so coming back to it finds it as it was left
+  const stops = useRef(
+    new Map<string, { rest: number; winnerIndex: number }>(Object.entries(saved).map(([id, r]) => [id, { rest: r.rest, winnerIndex: r.winnerIndex }])),
+  );
+  // a spin under way: its outcome is already decided, so leaving before it stops must not lose it
+  const pending = useRef<{ wheel: string; result: WheelResult } | null>(null);
+  const switching = useRef(false);
+
+  // OBS mirror: the tablet sends the wheel on screen and the tabs; the mirror shows them, never saves
+  const [mirrorState] = useShared<CustomWheelTab | null>('cw.state', null);
+  const [mirrorTabs] = useShared<TabInfo[] | null>('cw.tabs', null);
+  const own = all.wheels.find((w) => w.id === all.active) ?? all.wheels[0];
+  const state: CustomWheelTab = isViewer && mirrorState ? mirrorState : own;
+  const activeId = state.id;
+  // never depends on the shared copy: it is sent from here, so that would echo forever
+  const ownTabs = useMemo<TabInfo[]>(
+    () => all.wheels.map((w) => ({ id: w.id, title: w.title.trim(), count: w.entries.length, winner: winners[w.id]?.text })),
+    [all.wheels, winners],
+  );
+  const tabs = isViewer ? (mirrorTabs ?? []) : ownTabs;
+  const wheelName = (tab: { id: string; title: string }) =>
+    tab.title.trim() || t(`Wheel ${tabs.findIndex((x) => x.id === tab.id) + 1}`, `Колесо ${tabs.findIndex((x) => x.id === tab.id) + 1}`);
   useEffect(() => {
-    if (isViewer) {
-      if (mirrorState) setState(mirrorState);
-    } else {
-      saveCustomWheel(storage, state);
-      setUi('cw.state', state);
-    }
-  }, [state, mirrorState]);
+    if (!isViewer) saveCustomWheels(storage, all);
+  }, [all]);
+  // Results outlive the screen and the page: saved whenever a spin starts or ends or a list changes.
+  useEffect(() => {
+    if (isViewer) return;
+    const results: Record<string, WheelResult> = {};
+    for (const [id, winner] of Object.entries(winners)) results[id] = { winner, ...(stops.current.get(id) ?? { rest: 0, winnerIndex: -1 }) };
+    if (pending.current) results[pending.current.wheel] = pending.current.result;
+    saveWheelResults(storage, results);
+  }, [all, winners, winnerIndex, spinning]);
+  useEffect(() => setUi('cw.state', own), [own]);
+  useEffect(() => setUi('cw.tabs', ownTabs), [ownTabs]);
+  // with many wheels the strip scrolls sideways: keep the open one in sight
+  useEffect(() => {
+    const strip = tabStrip.current,
+      tab = strip?.querySelector<HTMLElement>('.is-active');
+    if (!strip || !tab) return;
+    const s = strip.getBoundingClientRect(),
+      r = tab.getBoundingClientRect();
+    if (r.left < s.left) strip.scrollLeft -= s.left - r.left;
+    else if (r.right > s.right) strip.scrollLeft += r.right - s.right;
+  }, [activeId, tabs.length]);
+  /** turn the resting wheel without a spin (and without the ratchet click) */
+  const placeAt = useCallback(
+    (angle: number) => {
+      switching.current = true;
+      rotation.set(angle);
+      switching.current = false;
+      setRest(angle);
+    },
+    [rotation],
+  );
+  // Another wheel comes on screen: put it back exactly where it stopped.
+  useLayoutEffect(() => {
+    const n = state.entries.length,
+      stop = stops.current.get(activeId) ?? { rest: homeAngle(n), winnerIndex: -1 };
+    cancelAnimationFrame(frame.current);
+    setSpinning(false);
+    placeAt(stop.winnerIndex < 0 && n <= FEW ? homeAngle(n) : stop.rest);
+    setWinnerIndex(stop.winnerIndex);
+    setResult(null);
+    setEditing(null);
+    setPicking(null);
+    setConfirmClear(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeId, placeAt]);
+  // Entries added or removed while it rests: the slices moved anyway, so stand upright again.
+  const placed = useRef({ id: '', n: -1 });
+  useLayoutEffect(() => {
+    const n = state.entries.length,
+      last = placed.current;
+    placed.current = { id: activeId, n };
+    if (last.id === activeId && last.n !== n && n <= FEW && !spinning && winnerIndex < 0) placeAt(homeAngle(n));
+  }, [activeId, state.entries.length, spinning, winnerIndex, placeAt]);
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
 
-  // Every hero the app knows (including ones disabled in the deck); new heroes match automatically.
-  const nameIndex = useMemo(() => {
-    const all = [...characters, ...builtInCharacters.filter((b) => !characters.some((c) => c.id === b.id))];
-    return buildNameIndex(all);
-  }, [characters]);
-  const slots = useMemo(() => state.entries.map((e) => entryToCharacter(e, nameIndex)), [state.entries, nameIndex]);
-  // the wheel paints sharper art than the list thumbnails where the app has it
-  const wheelSlots = useMemo(() => state.entries.map((e) => entryWheelSlot(e, nameIndex)), [state.entries, nameIndex]);
+  const slots = useMemo(() => state.entries.map((e) => entryToCharacter(e)), [state.entries]);
   useEffect(() => {
     preloadHeroes(slots.filter((s) => s.imagePath).map((s) => asset(s.imagePath)));
   }, [slots]);
 
   const count = state.entries.length;
   const canSpin = count >= MIN_SPIN_ENTRIES && !spinning;
-  const full = count >= MAX_ENTRIES;
+  const targets = targetWheels(all);
+  const full = targets.every((w) => w.entries.length >= MAX_ENTRIES);
 
-  const patch = (next: Partial<CustomWheelState>) => setState((s) => ({ ...s, ...next }));
+  const patchWheel = (id: string, next: Partial<CustomWheelState>) =>
+    setAll((s) => ({ ...s, wheels: s.wheels.map((w) => (w.id === id ? { ...w, ...next } : w)) }));
+  const patch = (next: Partial<CustomWheelState>) => patchWheel(activeId, next);
+  /** a changed list no longer matches the slice the wheel stopped on */
+  const forgetStop = (id: string) => {
+    const stop = stops.current.get(id);
+    if (stop) stop.winnerIndex = -1;
+  };
   const resetWheelResult = () => {
+    forgetStop(activeId);
     setWinnerIndex(-1);
     setResult(null);
   };
 
-  const addEntries = (add: CustomEntry[]) => {
-    const room = MAX_ENTRIES - state.entries.length;
-    add = add.slice(0, Math.max(0, room));
-    if (!add.length) return;
+  /** New entries go to every wheel ticked in "add to" at once. */
+  const addEntries = (add: CustomEntry[], label?: string) => {
+    if (!add.length || full) return;
+    if (label || targets.length > 1) {
+      const what = label ?? (add.length === 1 ? quote(add[0].text) : t(`${add.length} entries`, `пунктов: ${add.length}`));
+      const open = targets.filter((w) => w.entries.length < MAX_ENTRIES);
+      const where = open.length > 1 ? t(` → ${open.length} wheels`, ` → колёс: ${open.length}`) : '';
+      remember(t(`Added ${what}${where}`, `Добавлено ${what}${where}`), open);
+    }
+    targets.forEach((w) => forgetStop(w.id));
     resetWheelResult();
-    patch({ entries: [...state.entries, ...add] });
+    setAll((s) => addToWheels(s, add));
   };
+  const addRandom = (n: number) => {
+    const add: CustomEntry[] = [];
+    while (add.length < n) {
+      const c = randomChampion([...targets, { entries: add }], fairIndex);
+      add.push({ id: newEntryId(), text: cleanEntryText(championLabel(c, lang)), champion: c.id });
+    }
+    addEntries(add, n === 1 ? quote(add[0].text) : t(`${n} champions`, `чемпионов: ${n}`));
+  };
+  const copyWheel = () => {
+    if (!count) return;
+    setCopied(state.entries);
+    saveCopiedEntries(storage, state.entries);
+    showToast(t(`Copied: ${count}. Open another wheel and paste`, `Скопировано: ${count}. Откройте другое колесо и вставьте`), false);
+  };
+  /** The copy goes only to the wheel on screen, after what is already there. */
+  const pasteWheel = () => {
+    const n = Math.min(copied.length, MAX_ENTRIES - count);
+    if (spinning || n < 1) return;
+    remember(n < copied.length ? t(`Pasted ${n} of ${copied.length}: the wheel is full`, `Вставлено ${n} из ${copied.length}: колесо заполнено`) : t(`Pasted: ${n}`, `Вставлено: ${n}`));
+    resetWheelResult();
+    setAll((s) => pasteEntries(s, activeId, copied));
+  };
+  const switchTo = (id: string) => {
+    if (isViewer || spinning || id === activeId) return;
+    setAll((s) => ({ ...s, active: id }));
+  };
+  const addWheel = () => {
+    if (spinning || all.wheels.length >= MAX_WHEELS) return;
+    const w = newWheel();
+    setAll((s) => ({ ...s, active: w.id, wheels: [...s.wheels, w] }));
+  };
+  const removeWheel = (id: string) => {
+    const at = all.wheels.findIndex((w) => w.id === id);
+    if (spinning || at < 0 || all.wheels.length < 2) return;
+    const tab = all.wheels[at];
+    pushHistory({ label: t(`Deleted ${quote(wheelName(tab))}`, `Удалено: ${quote(wheelName(tab))}`), wheel: { tab, at } });
+    const wheels = all.wheels.filter((w) => w.id !== id);
+    setAll((s) => ({ ...s, wheels, active: s.active === id ? wheels[Math.min(at, wheels.length - 1)].id : s.active }));
+  };
+  const toggleTarget = (id: string) =>
+    setAll((s) => ({ ...s, skip: s.skip.includes(id) ? s.skip.filter((x) => x !== id) : [...s.skip, id] }));
   /** Text → entry: a recognised champion gets their portrait and their proper name. */
   const toEntry = (text: string): CustomEntry => {
     const { champion } = championIndex().resolve(text);
@@ -183,20 +323,37 @@ export default function CustomWheel() {
     setPicking(entry.id);
     setPickQuery(entryChampion(entry) ? '' : entry.text);
   };
-  /** Remember the list before a change so it can be undone, and show the undo toast. */
-  const remember = (label: string, entries: CustomEntry[] = state.entries) => {
-    setHistory((h) => [...h.slice(-29), { entries, label }]);
-    setToast({ label, key: Date.now() });
+  const pushHistory = (step: HistoryStep) => {
+    setHistory((h) => [...h.slice(-29), step]);
+    showToast(step.label, true);
+  };
+  const showToast = (label: string, undoable: boolean) => {
+    setToast({ label, key: Date.now(), undoable });
     if (toastTimer.current) clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(null), 6000);
   };
+  /** Remember the lists before a change so it can be undone, and show the undo toast. */
+  const remember = (label: string, wheels: CustomWheelTab[] = [state]) =>
+    pushHistory({ label, lists: Object.fromEntries(wheels.map((w) => [w.id, w.entries])) });
   const historyRef = useRef(history);
   historyRef.current = history;
   const undo = useCallback(() => {
     const last = historyRef.current[historyRef.current.length - 1];
     if (!last) return;
     setHistory((h) => h.slice(0, -1));
-    setState((s) => ({ ...s, entries: last.entries }));
+    const { lists, wheel } = last;
+    if (lists) for (const id of Object.keys(lists)) stops.current.delete(id);
+    setAll((s) => {
+      if (wheel) return { ...s, active: wheel.tab.id, wheels: [...s.wheels.slice(0, wheel.at), wheel.tab, ...s.wheels.slice(wheel.at)] };
+      if (!lists) return s;
+      const changed = s.wheels.filter((w) => lists[w.id]);
+      return {
+        ...s,
+        // show the wheel the change is on, so the undo is never invisible
+        active: lists[s.active] || !changed.length ? s.active : changed[0].id,
+        wheels: s.wheels.map((w) => (lists[w.id] ? { ...w, entries: lists[w.id] } : w)),
+      };
+    });
     setWinnerIndex(-1);
     setResult(null);
     setToast(null);
@@ -272,6 +429,7 @@ export default function CustomWheel() {
       spd = 0,
       pointerEl: HTMLElement | null = null;
     return rotation.on('change', (v) => {
+      if (switching.current) return;
       const n = slotsRef.current.length;
       if (n < 1) return;
       const now = performance.now(),
@@ -301,13 +459,17 @@ export default function CustomWheel() {
 
   /** run one spin to `index` (shared by the tablet and the OBS mirror) */
   const runSpin = useCallback(
-    (entries: CustomEntry[], index: number, start: number, end: number) => {
+    (wheel: string, entries: CustomEntry[], index: number, start: number, end: number) => {
       cancelAnimationFrame(frame.current);
-      resetWheelResult();
+      // by the wheel's own id: this callback outlives a switch to another wheel
+      forgetStop(wheel);
+      setWinnerIndex(-1);
+      setResult(null);
       setEditing(null);
       rotation.set(start);
       setRest(end);
       setSpinning(true);
+      pending.current = { wheel, result: { winner: entries[index], rest: end, winnerIndex: index } };
       sfx.whoosh();
       const duration = motion ? SPIN_MS : 900,
         t0 = performance.now();
@@ -317,8 +479,10 @@ export default function CustomWheel() {
         setSpinning(false);
         setWinnerIndex(index);
         setResult(entries[index]);
+        pending.current = null;
+        stops.current.set(wheel, { rest: end, winnerIndex: index });
+        setWinners((w) => ({ ...w, [wheel]: entries[index] }));
         sfx.thunk();
-        window.setTimeout(() => sfx.reveal(), 120);
       };
       const tick = (now: number) => {
         const p = Math.min(1, (now - t0) / duration);
@@ -335,10 +499,12 @@ export default function CustomWheel() {
     if (isViewer || state.entries.length < MIN_SPIN_ENTRIES || spinning) return;
     // "Remove the winner" takes the previous winner off before the next spin.
     let entries = state.entries;
-    if (result && state.removeWinner) {
-      remember(t(`Winner ${quote(result.text)} left the wheel`, `Победитель ${quote(result.text)} убран`), entries);
-      entries = entries.filter((e) => e.id !== result.id);
-      setState((s) => ({ ...s, entries }));
+    // It is remembered per wheel, so it still leaves after closing the result or visiting another wheel.
+    const won = winners[activeId];
+    if (won && state.removeWinner && entries.some((e) => e.id === won.id)) {
+      remember(t(`Winner ${quote(won.text)} left the wheel`, `Победитель ${quote(won.text)} убран`));
+      entries = entries.filter((e) => e.id !== won.id);
+      patch({ entries });
       if (entries.length < MIN_SPIN_ENTRIES) {
         resetWheelResult();
         return;
@@ -348,17 +514,17 @@ export default function CustomWheel() {
       index = fairIndex(n),
       start = ((rotation.get() % 360) + 360) % 360,
       end = wheelStopAngle(index, n, motion ? 8 : 2);
-    setUi('cw.spin', { id: Date.now(), entries, index, start, end });
-    runSpin(entries, index, start, end);
+    setUi('cw.spin', { id: Date.now(), entries, index, start, end, wheel: activeId });
+    runSpin(activeId, entries, index, start, end);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.entries, state.removeWinner, spinning, result, rotation, motion, runSpin]);
+  }, [state.entries, state.removeWinner, activeId, winners, spinning, rotation, motion, runSpin]);
   // OBS mirror: replay each spin the tablet makes
-  const [spinEvt] = useShared<{ id: number; entries: CustomEntry[]; index: number; start: number; end: number } | null>('cw.spin', null),
+  const [spinEvt] = useShared<{ id: number; entries: CustomEntry[]; index: number; start: number; end: number; wheel: string } | null>('cw.spin', null),
     seenSpin = useRef(spinEvt?.id ?? 0);
   useEffect(() => {
     if (!isViewer || !spinEvt || spinEvt.id === seenSpin.current) return;
     seenSpin.current = spinEvt.id;
-    runSpin(spinEvt.entries, spinEvt.index, spinEvt.start, spinEvt.end);
+    runSpin(spinEvt.wheel, spinEvt.entries, spinEvt.index, spinEvt.start, spinEvt.end);
   }, [spinEvt, runSpin]);
 
   const removeResult = () => {
@@ -381,6 +547,22 @@ export default function CustomWheel() {
     return () => window.removeEventListener('keydown', key);
   }, [undo, spinning]);
 
+  // Keys 1–8 open a wheel by its number.
+  const openByNumber = useRef<(i: number) => void>(() => {});
+  openByNumber.current = (i) => {
+    if (tabs[i]) switchTo(tabs[i].id);
+  };
+  useEffect(() => {
+    const key = (e: globalThis.KeyboardEvent) => {
+      const digit = /^(?:Digit|Numpad)([1-8])$/.exec(e.code);
+      if (!digit || e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      if ((e.target as HTMLElement).closest?.('input,textarea') || document.querySelector('[role="dialog"]:not(.cw-result)')) return;
+      openByNumber.current(Number(digit[1]) - 1);
+    };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, []);
+
   // Enter (outside text fields) spins, like the PLAY shortcut elsewhere in the app.
   useEffect(() => {
     const primary = () => spin();
@@ -388,9 +570,9 @@ export default function CustomWheel() {
     return () => window.removeEventListener('roulette:primary', primary);
   }, [spin]);
 
-  const resultArt = result ? entryWinnerImage(result, nameIndex) : undefined;
-  const resultHero = resultArt && !resultArt.mcoc ? matchCharacter(result!.text, nameIndex) : undefined;
-  const resultSlot = result ? entryToCharacter(result, nameIndex) : null;
+  const nextTab = tabs.length > 1 ? tabs[(tabs.findIndex((x) => x.id === activeId) + 1) % tabs.length] : undefined;
+  const resultArt = result ? entryWinnerImage(result) : undefined;
+  const resultSlot = result ? entryToCharacter(result) : null;
   const glow = resultSlot ? identity(resultSlot).glow : '#f3c56b';
 
   return (
@@ -476,7 +658,47 @@ export default function CustomWheel() {
             </button>
           </form>
 
-          <p className="cw-hint">{t('Paste a list: one entry per line', 'Можно вставить список целиком: каждая строка — отдельный пункт')}</p>
+          <div className="cw-randoms">
+            <button type="button" className="cw-random" onClick={() => addRandom(1)} disabled={spinning || full}>
+              <Dices size={20} />
+              <span>{t('Add a random champion', 'Случайный чемпион')}</span>
+            </button>
+            <button
+              type="button"
+              className="cw-random"
+              onClick={() => addRandom(RANDOM_BATCH)}
+              disabled={spinning || full}
+              aria-label={t(`Add ${RANDOM_BATCH} random champions`, `Добавить случайных чемпионов: ${RANDOM_BATCH}`)}
+            >
+              ×{RANDOM_BATCH}
+            </button>
+          </div>
+
+          {all.wheels.length > 1 && !isViewer && (
+            <div className="cw-targets" role="group" aria-label={t('Add to', 'Добавлять в')}>
+              <span>{t('Add to:', 'Добавлять в:')}</span>
+              {all.wheels.map((w) => {
+                const here = w.id === activeId,
+                  on = here || !all.skip.includes(w.id);
+                return (
+                  <button
+                    key={w.id}
+                    type="button"
+                    className={on ? 'is-on' : ''}
+                    aria-pressed={on}
+                    disabled={spinning || here}
+                    title={here ? t('The wheel on screen always gets the entry', 'В открытое колесо пункт добавляется всегда') : undefined}
+                    onClick={() => toggleTarget(w.id)}
+                  >
+                    <Check size={14} />
+                    <span>{wheelName(w)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {all.wheels.length < 2 && <p className="cw-hint">{t('Paste a list: one entry per line', 'Можно вставить список: по пункту в строке')}</p>}
           <p className="cw-credit">
             {t('MCoC champions & portraits:', 'Чемпионы MCoC и портреты:')}{' '}
             <a href={MCOC_SOURCE.url} target="_blank" rel="noreferrer noopener">
@@ -525,7 +747,7 @@ export default function CustomWheel() {
                   >
                     <span className="cw-num">{i + 1}</span>
                     <span className="cw-thumb" aria-hidden="true">
-                      {champ ? <ChampionThumb champion={champ} className="cw-thumb-mcoc" /> : hero ? <img loading="lazy" decoding="async" src={asset(slot.imagePath)} alt="" draggable={false} style={faceCropStyle(slot.imagePath, 1, 0.62)} /> : <i>{monogram(entry.text) || '•'}</i>}
+                      {champ ? <ChampionThumb champion={champ} className="cw-thumb-mcoc" /> : <i>{monogram(entry.text) || '•'}</i>}
                     </span>
                     {editing === entry.id ? (
                       <input
@@ -613,6 +835,39 @@ export default function CustomWheel() {
           </ol>
 
           <div className="cw-tools">
+            {/* over the end of the list: it never pushes the buttons off the panel */}
+            <AnimatePresence>
+              {toast && (
+                <m.div
+                  key={toast.key}
+                  className="cw-toast"
+                  role="status"
+                  initial={motion ? { opacity: 0, y: 12 } : false}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={motion ? { opacity: 0, y: 8 } : undefined}
+                  transition={{ duration: 0.22 }}
+                >
+                  <span>{toast.label}</span>
+                  {toast.undoable && (
+                    <button onClick={undo}>
+                      <Undo2 size={15} />
+                      {t('Undo', 'Отменить')}
+                    </button>
+                  )}
+                  <button className="cw-toast-x" onClick={() => setToast(null)} aria-label={t('Dismiss', 'Закрыть')}>
+                    <X size={14} />
+                  </button>
+                </m.div>
+              )}
+            </AnimatePresence>
+            <button className="cw-copy" onClick={copyWheel} disabled={spinning || !count}>
+              <Copy size={16} />
+              <span>{t('Copy wheel', 'Копировать')}</span>
+            </button>
+            <button className="cw-paste" onClick={pasteWheel} disabled={spinning || !copied.length || count >= MAX_ENTRIES}>
+              <ClipboardPaste size={16} />
+              <span>{copied.length ? t(`Paste (${copied.length})`, `Вставить (${copied.length})`) : t('Paste', 'Вставить')}</span>
+            </button>
             <button onClick={shuffle} disabled={spinning || count < 2}>
               <Shuffle size={16} />
               <span>{t('Shuffle', 'Перемешать')}</span>
@@ -627,36 +882,38 @@ export default function CustomWheel() {
               <span>{t('Remove winner after spin', 'Убирать победителя')}</span>
             </label>
           </div>
-          <AnimatePresence>
-            {toast && (
-              <m.div
-                key={toast.key}
-                className="cw-toast"
-                role="status"
-                initial={motion ? { opacity: 0, y: 12 } : false}
-                animate={{ opacity: 1, y: 0 }}
-                exit={motion ? { opacity: 0, y: 8 } : undefined}
-                transition={{ duration: 0.22 }}
-              >
-                <span>{toast.label}</span>
-                <button onClick={undo}>
-                  <Undo2 size={15} />
-                  {t('Undo', 'Отменить')}
-                </button>
-                <button className="cw-toast-x" onClick={() => setToast(null)} aria-label={t('Dismiss', 'Закрыть')}>
-                  <X size={14} />
-                </button>
-              </m.div>
-            )}
-          </AnimatePresence>
         </aside>
 
         <div className="cw-stage">
+          <nav className="cw-tabs" ref={tabStrip} aria-label={t('Wheels', 'Колёса')}>
+            {tabs.map((tab, i) => (
+              <div key={tab.id} className={`cw-tab ${tab.id === activeId ? 'is-active' : ''}`}>
+                <button className="cw-tab-main" onClick={() => switchTo(tab.id)} disabled={spinning && tab.id !== activeId} aria-current={tab.id === activeId}>
+                  <b>{i + 1}</b>
+                  <span>
+                    <strong>{wheelName(tab)}</strong>
+                    <small>{tab.winner ? `★ ${tab.winner}` : t(`Entries: ${tab.count}`, `Пунктов: ${tab.count}`)}</small>
+                  </span>
+                </button>
+                {tabs.length > 1 && !isViewer && (
+                  <button className="cw-tab-x" onClick={() => removeWheel(tab.id)} disabled={spinning} aria-label={t(`Delete ${wheelName(tab)}`, `Удалить: ${wheelName(tab)}`)}>
+                    <X size={15} />
+                  </button>
+                )}
+              </div>
+            ))}
+            {!isViewer && tabs.length < MAX_WHEELS && (
+              <button className="cw-tab-add" onClick={addWheel} disabled={spinning}>
+                <Plus size={18} />
+                <span>{t('New wheel', 'Новое колесо')}</span>
+              </button>
+            )}
+          </nav>
           <div className="cw-spot" aria-hidden="true" />
           <div className="cw-wheel-wrap" ref={wheelWrap} style={{ '--win': glow } as CSSProperties}>
             <div className="cw-glow" aria-hidden="true" />
             <div className="cw-floor" aria-hidden="true" />
-            <RouletteWheel variant="custom" rotation={rotation} entries={wheelSlots.length ? wheelSlots : undefined} count={16} restRotation={rest} selectedIndex={winnerIndex} decorative={!slots.length} />
+            <RouletteWheel variant="custom" rotation={rotation} entries={slots.length ? slots : undefined} count={16} restRotation={rest} selectedIndex={winnerIndex} decorative={!slots.length} />
             <div className={`cw-win-ring ${result ? 'on' : ''}`} aria-hidden="true" />
           </div>
           <MetallicButton className="play-button cw-spin" onClick={spin} disabled={!canSpin}>
@@ -682,7 +939,7 @@ export default function CustomWheel() {
             onClick={() => setResult(null)}
           >
             <m.div
-              className={`cw-result ${resultArt ? 'has-hero' : ''} ${resultArt?.mcoc ? 'has-mcoc' : ''}`}
+              className={`cw-result ${resultArt ? 'has-hero' : ''} ${resultArt ? 'has-mcoc' : ''}`}
               role="dialog"
               aria-live="assertive"
               aria-label={t('Result', 'Результат')}
@@ -713,7 +970,7 @@ export default function CustomWheel() {
                 transition={motion ? { type: 'spring', stiffness: 170, damping: 14, delay: 0.05 } : { duration: 0 }}
               >
                 <i className="cw-medal-ring" aria-hidden="true" />
-                {resultArt?.mcoc ? (
+                {resultArt ? (
                   <div className="cw-result-portrait cw-result-mcoc">
                     <img
                       decoding="async"
@@ -722,16 +979,12 @@ export default function CustomWheel() {
                       draggable={false}
                       onError={(e) => {
                         const img = e.currentTarget;
-                        if (resultArt.fallback && !img.dataset.fallback) {
+                        if (!img.dataset.fallback) {
                           img.dataset.fallback = '1';
                           img.src = asset(resultArt.fallback);
                         }
                       }}
                     />
-                  </div>
-                ) : resultHero ? (
-                  <div className="cw-result-portrait">
-                    <img decoding="async" src={asset(resultHero.imagePath)} alt="" draggable={false} style={faceCropStyle(resultHero.imagePath, 1, 0.42)} />
                   </div>
                 ) : (
                   <div className="cw-result-emblem" aria-hidden="true">
@@ -753,6 +1006,12 @@ export default function CustomWheel() {
                   <RotateCw />
                   <span>{t('SPIN AGAIN', 'ЕЩЁ РАЗ')}</span>
                 </MetallicButton>
+                {nextTab && (
+                  <button className="cw-ghost cw-next" onClick={() => switchTo(nextTab.id)}>
+                    <ArrowRight size={16} />
+                    <span>{t(`Go to: ${wheelName(nextTab)}`, `Дальше: ${wheelName(nextTab)}`)}</span>
+                  </button>
+                )}
                 {!state.removeWinner && (
                   <button className="cw-ghost" onClick={removeResult}>
                     <Trash2 size={16} />
